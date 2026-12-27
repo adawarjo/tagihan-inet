@@ -24,6 +24,27 @@ CREATE TABLE IF NOT EXISTS customers (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS packages (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(80) NOT NULL UNIQUE,
+  monthly_fee INT UNSIGNED NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS isp_payments (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  provider VARCHAR(100) NOT NULL,
+  amount BIGINT UNSIGNED NOT NULL,
+  category VARCHAR(20) NOT NULL DEFAULT 'isp',
+  bill_amount BIGINT UNSIGNED NULL,
+  method ENUM('transfer','cash') NOT NULL,
+  paid_at DATE NOT NULL,
+  note VARCHAR(255) NULL,
+  created_by INT UNSIGNED NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_isp_payments_paid_at (paid_at)
+);
+
 CREATE TABLE IF NOT EXISTS invoices (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   invoice_no VARCHAR(40) NOT NULL UNIQUE,
@@ -99,3 +120,4 @@ CREATE TABLE IF NOT EXISTS invoice_payment_events (
   KEY idx_invoice_payment_invoice (invoice_id, id),
   CONSTRAINT fk_invoice_payment_event_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT
 );
+
