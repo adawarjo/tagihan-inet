@@ -21,6 +21,7 @@ Aplikasi sederhana untuk mengelola pelanggan layanan internet, membuat tagihan b
 - Cari pelanggan berdasarkan nama, kode, atau telepon; filter status aktif/nonaktif; dan hapus pelanggan yang belum memiliki invoice atau transaksi terkait.
 - Buat invoice untuk seluruh pelanggan aktif berdasarkan periode yang dipilih. Invoice duplikat untuk pelanggan dan periode yang sama dilewati.
 - Catat pembayaran invoice.
+- Catat gangguan internet per pelanggan dan periode dengan diskon 0–100%; diskon 100% membebaskan tagihan.
 - Lihat rekap tagihan per periode, termasuk total invoice, penerimaan, dan sisa tagihan; rekap dapat dicetak.
 - Buka dan cetak invoice atau bukti pembayaran per invoice.
 - Login pelanggan dengan kode pelanggan dan kata sandi untuk melihat tagihan serta invoice miliknya.
@@ -35,7 +36,7 @@ Gunakan HTTPS saat dipasang di server publik. Untuk pemakaian multi-admin atau p
 
 ## Deposit dan tagihan otomatis
 
-Jika database sudah berisi tabel lama, jalankan `migration_deposit.sql`, `migration_customer_login.sql`, lalu `migration_audit_ledger.sql` satu kali. Instalasi baru cukup mengimpor `schema.sql`. Migrasi audit menambahkan catatan pembayaran dan koreksi deposit; jangan dijalankan berulang.
+Jika database sudah berisi tabel lama, jalankan `migration_deposit.sql`, `migration_customer_login.sql`, `migration_audit_ledger.sql`, lalu `migration_outage_discounts.sql` satu kali. Instalasi baru cukup mengimpor `schema.sql`. Migrasi menambahkan catatan pembayaran, koreksi deposit, dan diskon gangguan; jangan dijalankan berulang.
 
 Deposit ditambahkan dari kolom Deposit pada menu Pelanggan. Setiap penambahan dan pemakaian saldo tersimpan di `wallet_transactions`. Koreksi dan penghapusan deposit menyimpan transaksi asal beserta jejak perubahan pada `deposit_adjustments`. Riwayat pembayaran tunai yang dibatalkan tetap terlihat sebagai transaksi berstatus dibatalkan. Saat invoice dibuat, saldo pelanggan dipotong dan invoice ditandai lunas jika saldonya cukup.
 
@@ -48,3 +49,5 @@ Jadwalkan cron pada server agar menjalankan skrip pada tanggal 1 setiap bulan. C
 ```
 
 Skrip aman dijalankan ulang untuk periode yang sama; invoice duplikat dilewati. Pastikan waktu cron sesuai zona waktu operasional yang diinginkan.
+
+Diskon gangguan diatur dari menu Tagihan dengan memilih pelanggan, periode, persentase, dan keterangan. Diskon yang disimpan sebelum invoice dibuat otomatis dipakai saat generate manual maupun cron. Invoice yang belum dibayar ikut diperbarui; invoice yang sudah dibayar tidak dapat diubah.

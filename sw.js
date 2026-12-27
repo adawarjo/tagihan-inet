@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nettagih-static-v3';
+const CACHE_NAME = 'nettagih-static-v4';
 const STATIC_ASSETS = [
   './assets/style.css',
   './assets/invoice-responsive.css',
