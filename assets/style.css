@@ -10,6 +10,15 @@
 .cash-filter-form select{width:100%;border:1px solid #e1e7ee;border-radius:6px;padding:9px 10px;font:12px 'DM Sans';color:#26364a;background:#fff}
 .cash-filter-form [hidden]{display:none}
 .payment-form{display:inline-block;margin-top:5px}
+.deposit-correction-form{display:flex;align-items:center;gap:7px}
+.deposit-correction-form input{width:120px;border:1px solid #e1e7ee;border-radius:5px;padding:7px;font:11px 'DM Sans';color:#26364a}
+.deposit-delete-form{margin-top:5px}
+.sidebar,.main{transition:transform .2s ease,margin-left .2s ease,padding-bottom .2s ease}
+.menu-toggle{flex:none;border:1px solid var(--line);border-radius:7px;background:#fff;color:#42536a;padding:9px 11px;font:600 11px 'DM Sans';cursor:pointer}
+.menu-toggle:hover{background:#f7f9fc}
+.app-footer{max-width:1500px;margin:0 auto;display:flex;justify-content:space-between;gap:12px;padding:15px 38px 20px;color:#96a2b1;font-size:10px}
+body.menu-collapsed .sidebar{transform:translateX(-100%)}
+body.menu-collapsed .main{margin-left:0}
 @media(max-width:1050px){.cumulative-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 @media print{
@@ -36,3 +45,58 @@
   body.reports-page .report-print-table .action-link{color:#222;text-decoration:none}
   @page{margin:12mm}
 }
+
+/* Tablet and phone layout */
+.table-wrap{overscroll-behavior-inline:contain;-webkit-overflow-scrolling:touch}
+@media(max-width:700px){
+  .sidebar{inset:auto 0 0;width:auto;height:auto;min-height:64px;padding:6px 7px calc(6px + env(safe-area-inset-bottom));z-index:50;flex-direction:row;border-right:0;border-top:1px solid var(--line);box-shadow:0 -5px 20px #172b4d0d}
+  .sidebar>.logo,.sidebar>.nav-label,.sidebar-bottom{display:none}
+  .sidebar nav{display:flex;align-items:stretch;justify-content:space-around;gap:3px;width:100%;margin:0}
+  .sidebar nav a,.sidebar nav a:not(.active){display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;padding:5px 2px;border-radius:8px;font-size:10px;line-height:1.15;text-align:center;white-space:normal}
+  .sidebar nav a span{width:auto;font-size:18px;line-height:1}
+  body.menu-collapsed .sidebar{transform:translateY(100%)}
+  body.menu-collapsed .main{padding-bottom:0}
+  .main{margin-left:0;min-height:100vh;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+  .topbar{height:auto;min-height:72px;padding:13px 16px;gap:10px}
+  .topbar h1{font-size:20px}
+  .today{flex:none;padding:8px 10px;font-size:11px}
+  .content{padding:16px 12px 28px}
+  .app-footer{padding:12px 12px 18px;font-size:9px}
+  .menu-toggle{padding:8px 9px;font-size:10px}
+  .panel-head{align-items:flex-start;gap:12px}
+  .panel-head>.btn{flex:none;white-space:nowrap}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:14px 0}
+  .stat{min-width:0;min-height:112px;padding:12px}
+  .stat>strong{overflow-wrap:anywhere;font-size:16px}
+  .stat-money{font-size:12px!important}
+  .stat-icon{right:9px;top:9px;width:25px;height:25px;font-size:12px}
+  .welcome{padding:17px;align-items:flex-start;gap:13px;flex-direction:column}
+  .invoice-tools{align-items:stretch;gap:14px;padding:15px;flex-direction:column}
+  .generate-form{width:100%;align-items:stretch;flex-wrap:wrap}
+  .generate-form label{flex:1 1 135px;min-width:0}
+  .generate-form>.btn{align-self:flex-end;white-space:nowrap}
+  .cash-filter-form>label{flex:1 1 125px}
+  .customer-filter{padding:0 14px 13px;flex-wrap:wrap}
+  .customer-filter input{flex:1 1 100%}
+  .customer-filter select{flex:1;min-width:0}
+  .form-grid{grid-template-columns:1fr;padding:0 14px;gap:11px}
+  .form-grid>.wide{grid-column:auto}
+  .form-actions{flex-wrap:wrap}
+  .auth-card{padding:25px}
+  .table-wrap{width:100%}
+  th,td{padding-left:12px;padding-right:12px}
+}
+@media(max-width:380px){
+  .topbar{padding-right:12px;padding-left:12px}
+  .topbar h1{font-size:18px}
+  .today{font-size:10px;padding:7px}
+  .content{padding-right:9px;padding-left:9px}
+  .sidebar nav a,.sidebar nav a:not(.active){font-size:9px}
+  .panel-head{padding:12px}
+  .panel-head>.btn{padding:9px;font-size:10px}
+  .menu-toggle{font-size:9px;padding:7px}
+  .stats{gap:7px}
+  .stat{padding:10px}
+}
+.pagination{display:flex;align-items:center;justify-content:center;gap:14px;padding:14px 18px;color:#728197;font-size:12px}.pagination a{color:var(--blue);text-decoration:none;font-weight:600}.pagination a:hover{text-decoration:underline}.deposit-correction-form{display:flex;align-items:center;gap:5px}.deposit-correction-form input{width:110px;min-width:0;border:1px solid #e1e7ee;border-radius:5px;padding:6px;font:12px 'DM Sans'}.deposit-delete-form{display:inline-block;margin:5px 0 0}
+@media(max-width:700px){.pagination{gap:9px;padding:12px 8px;font-size:11px}.deposit-correction-form input{width:88px}}

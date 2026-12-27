@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 12516)
+Total output lines: 317
+
 <?php
 declare(strict_types=1);
 require __DIR__ . '/config.php';
@@ -70,6 +73,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->commit();
             go('index.php?page=customers&deposited=1');
         }
+        if ($page === 'customers' && ($_POST['action'] ?? '') === 'edit_deposit') {
+            $transactionId = (int)($_POST['id'] ?? 0);
+            $newAmount = filter_var($_POST['amount'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2000000000]]);
+            if (!$transactionId || $newAmount === false) throw new RuntimeException('Nominal deposit harus antara Rp 1 dan Rp 2.000.000.000.');
+            $pdo->beginTransaction();
+            $q = $pdo->prepare("SELECT w.customer_id,w.amount,w.voided_at,c.deposit_balance,COALESCE((SELECT SUM(a.adjustment_amount) FROM deposit_adjustments a WHERE a.wallet_transaction_id=w.id),0) AS adjustment_total FROM wallet_transactions w JOIN customers c ON c.id=w.customer_id WHERE w.id=? AND w.type='deposit' AND w.description='Penambahan deposit oleh administrator' FOR UPDATE");
+            $q->execute([$transactionId]);
+            $deposit = $q->fetch();
+            if (!$deposit) throw new RuntimeException('Riwayat deposit tidak ditemukan atau tidak dapat diedit.');
+            if ($deposit['voided_at']) throw new RuntimeException('Setoran ini sudah dihapus.');
+            $effectiveAmount = (int)$deposit['amount'] + (int)$deposit['adjustment_total'];
+            $delta = (int)$newAmount - $effectiveAmount;
+            $adjustedBalance = (int)$deposit['deposit_balance'] + $delta;
+            if ($adjustedBalance < 0) throw new RuntimeException('Saldo deposit sudah terpakai. Nominal koreksi ini akan membuat saldo pelanggan negatif.');
+            $pdo->prepare('UPDATE customers SET deposit_balance=? WHERE id=?')->execute([$adjustedBalance,$deposit['customer_id']]);
+            $audit = $pdo->prepare("INSERT INTO deposit_adjustments (wallet_transaction_id,customer_id,adjustment_amount,old_amount,new_amount,action,reason,admin_user_id) VALUES (?,?,?,?,?,'edit',?,?)");
+            $audit->execute([$transactionId,$deposit['customer_id'],$delta,$effectiveAmount,$newAmount,'Koreksi setoran deposit oleh administrator',(int)$_SESSION['user_id']]);
+            $pdo->commit();
+            go('index.php?page=customers&deposit_updated=1');
+        }
+        if ($page === 'customers' && ($_POST['action'] ?? '') === 'delete_deposit') {
+            $transactionId = (int)($_POST['id'] ?? 0);
+            if (!$transactionId) throw new RuntimeException('Riwayat deposit tidak valid.');
+            $pdo->beginTransaction();
+            $q = $pdo->prepare("SELECT w.customer_id,w.amount,w.voided_at,c.deposit_balance,COALESCE((SELECT SUM(a.adjustment_amount) FROM deposit_adjustments a WHERE a.wallet_transaction_id=w.id),0) AS adjustment_total FROM wallet_transactions w JOIN customers c ON c.id=w.customer_id WHERE w.id=? AND w.type='deposit' AND w.description='Penambahan deposit oleh administrator' FOR UPDATE");
+            $q->execute([$transactionId]);
+            $deposit = $q->fetch();
+            if (!$deposit) throw new RuntimeException('Riwayat deposit tidak ditemukan atau tidak dapat dihapus.');
+            if ($deposit['voided_at']) throw new RuntimeException('Setoran ini sudah dihapus.');
+            $effectiveAmount = (int)$deposit['amount'] + (int)$deposit['adjustment_total'];
+            $adjustedBalance = (int)$deposit['deposit_balance'] - $effectiveAmount;
+            if ($adjustedBalance < 0) throw new RuntimeException('Saldo deposit sudah terpakai. Riwayat ini tidak dapat dihapus karena saldo akan menjadi negatif.');
+            $pdo->prepare('UPDATE customers SET deposit_balance=? WHERE id=?')->execute([$adjustedBalance,$deposit['customer_id']]);
+            $pdo->prepare('UPDATE wallet_transactions SET voided_at=NOW(),voided_by=? WHERE id=?')->execute([(int)$_SESSION['user_id'],$transactionId]);
+            $audit = $pdo->prepare("INSERT INTO deposit_adjustments (wallet_transaction_id,customer_id,adjustment_amount,old_amount,new_amount,action,reason,admin_user_id) VALUES (?,?,?, ?,0,'delete',?,?)");
+            $audit->execute([$transactionId,$deposit['customer_id'],-$effectiveAmount,$effectiveAmount,'Setoran deposit dihapus oleh administrator',(int)$_SESSION['user_id']]);
+            $pdo->commit();
+            go('index.php?page=customers&deposit_deleted=1');
+        }
         if ($page === 'invoices' && ($_POST['action'] ?? '') === 'generate') {
             $period = $_POST['period'] ?? date('Y-m');
             $count = generate_monthly_invoices($pdo, $period);
@@ -80,12 +122,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $paidDateObject = DateTime::createFromFormat('!Y-m-d', $paidDate);
             if (!$paidDateObject || $paidDateObject->format('Y-m-d') !== $paidDate) throw new RuntimeException('Tanggal pembayaran tidak valid.');
             $paidAt = $paidDate . ' ' . date('H:i:s');
-            $q=$pdo->prepare("UPDATE invoices SET status='paid',paid_at=? WHERE id=? AND status='unpaid'"); $q->execute([$paidAt,(int)$_POST['id']]); go('index.php?page=invoices&paid=1');
+            $invoiceId = (int)($_POST['id'] ?? 0);
+            $pdo->beginTransaction();
+            $q = $pdo->prepare("SELECT id,amount FROM invoices WHERE id=? AND status='unpaid' FOR UPDATE");
+            $q->execute([$invoiceId]);
+            $invoice = $q->fetch();
+            if (!$invoice) throw new RuntimeException('Invoice tidak ditemukan atau sudah dibayar.');
+            $pdo->prepare("UPDATE invoices SET status='paid',paid_at=? WHERE id=?")->execute([$paidAt,$invoiceId]);
+            $pdo->prepare("INSERT INTO invoice_payment_events (invoice_id,amount,paid_at,status) VALUES (?,?,?,'active')")->execute([$invoiceId,$invoice['amount'],$paidAt]);
+            $pdo->commit();
+            go('index.php?page=invoices&paid=1');
         }
         if ($page === 'invoices' && ($_POST['action'] ?? '') === 'cancel_payment') {
             $invoiceId = (int)($_POST['id'] ?? 0);
             $pdo->beginTransaction();
-            $q = $pdo->prepare("SELECT customer_id,amount FROM invoices WHERE id=? AND status='paid' FOR UPDATE");
+            $q = $pdo->prepare("SELECT customer_id,amount,paid_at FROM invoices WHERE id=? AND status='paid' FOR UPDATE");
             $q->execute([$invoiceId]);
             $invoice = $q->fetch();
             if (!$invoice) throw new RuntimeException('Invoice ini tidak sedang berstatus lunas.');
@@ -96,6 +147,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('UPDATE customers SET deposit_balance=deposit_balance+? WHERE id=?')->execute([$walletPayment['amount'], $invoice['customer_id']]);
                 $pdo->prepare("INSERT INTO wallet_transactions (customer_id,type,amount,description) VALUES (?,'deposit',?,'Pengembalian deposit karena pembayaran invoice dibatalkan')")
                     ->execute([$invoice['customer_id'], $walletPayment['amount']]);
+            } else {
+                $paymentEvent = $pdo->prepare("SELECT id FROM invoice_payment_events WHERE invoice_id=? AND status='active' ORDER BY id DESC LIMIT 1 FOR UPDATE");
+                $paymentEvent->execute([$invoiceId]);
+                $eventId = $paymentEvent->fetchColumn();
+                if ($eventId) {
+                    $pdo->prepare("UPDATE invoice_payment_events SET status='cancelled',cancelled_at=NOW() WHERE id=?")->execute([$eventId]);
+                } else {
+                    $pdo->prepare("INSERT INTO invoice_payment_events (invoice_id,amount,paid_at,status,cancelled_at) VALUES (?,?,?,'cancelled',NOW())")
+                        ->execute([$invoiceId,$invoice['amount'],$invoice['paid_at']]);
+                }
             }
             $pdo->prepare("UPDATE invoices SET status='unpaid',paid_at=NULL WHERE id=?")->execute([$invoiceId]);
             $pdo->commit();
@@ -105,91 +166,139 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 function render_auth(string $title, bool $setup, string $error): void { ?>
-<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?= e($title) ?> · NetTagih</title><link rel="stylesheet" href="assets/style.css"></head><body class="auth-body"><main class="auth-card"><div class="brand-mark">N</div><p class="eyebrow">NETTAGIH · INTERNET BILLING</p><h1><?= e($title) ?></h1><p class="muted"><?= $setup ? 'Mulai dengan membuat akun administrator.' : 'Kelola pelanggan dan pembayaran internet Anda.' ?></p><?php if($error): ?><div class="alert error"><?= e($error) ?></div><?php endif; ?><form method="post"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><?php if($setup): ?><label>Nama administrator<input name="name" required></label><?php endif; ?><label>Username<input name="username" required autocomplete="username"></label><label>Kata sandi<input name="password" type="password" minlength="8" required autocomplete="<?= $setup?'new-password':'current-password' ?>"></label><button class="btn primary full"><?= $setup?'Buat akun':'Masuk' ?></button></form><?php if(!$setup): ?><p class="muted" style="margin-top:18px"><a href="customer-login.php">Login pelanggan</a></p><?php endif; ?></main></body></html><?php }
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#2667e8"><link rel="manifest" href="manifest.json"><link rel="icon" href="assets/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="assets/icon.svg"><script src="assets/pwa.js" defer></script><title><?= e($title) ?> · NetTagih</title><link rel="stylesheet" href="assets/style.css"></head><body class="auth-body"><main class="auth-card"><div class="brand-mark">N</div><p class="eyebrow">NETTAGIH · INTERNET BILLING</p><h1><?= e($title) ?></h1><p class="muted"><?= $setup ? 'Mulai dengan membuat akun administrator.' : 'Kelola pelanggan dan pembayaran internet Anda.' ?></p><?php if($error): ?><div class="alert error"><?= e($error) ?></div><?php endif; ?><form method="post"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><?php if($setup): ?><label>Nama administrator<input name="name" required></label><?php endif; ?><label>Username<input name="username" required autocomplete="section-nettagih-admin username"></label><label>Kata sandi<input name="password" type="password" minlength="8" required autocomplete="section-nettagih-admin <?= $setup?'new-password':'current-password' ?>"></label><button class="btn primary full"><?= $setup?'Buat akun':'Masuk' ?></button></form><?php if(!$setup): ?><p class="muted" style="margin-top:18px"><a href="customer-login.php">Login pelanggan</a></p><?php endif; ?></main><footer class="app-footer"><span>&copy; <?= date("Y") ?> NetTagih</span><span>Versi <?= e(APP_VERSION) ?></span></footer></body></html><?php }
 
-$stats = [
- 'customers'=>(int)$pdo->query("SELECT COUNT(*) FROM customers WHERE status='active'")->fetchColumn(),
- 'unpaid'=>(int)$pdo->query("SELECT COUNT(*) FROM invoices WHERE status='unpaid'")->fetchColumn(),
- 'due'=>(int)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE status='unpaid'")->fetchColumn(),
- 'paid'=>(int)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE status='paid' AND DATE_FORMAT(paid_at,'%Y-%m')=DATE_FORMAT(CURDATE(),'%Y-%m')")->fetchColumn(),
-];
-$customerSearch = trim($_GET['q'] ?? '');
-$customerStatus = in_array($_GET['status'] ?? '', ['active','inactive'], true) ? $_GET['status'] : '';
-$customerSql = 'SELECT * FROM customers WHERE 1=1';
-$customerParams = [];
-if ($customerSearch !== '') { $customerSql .= ' AND (name LIKE ? OR code LIKE ? OR phone LIKE ?)'; $pattern = '%' . $customerSearch . '%'; array_push($customerParams, $pattern, $pattern, $pattern); }
-if ($customerStatus !== '') { $customerSql .= ' AND status=?'; $customerParams[] = $customerStatus; }
-$customerSql .= ' ORDER BY created_at DESC';
-$customerQuery = $pdo->prepare($customerSql);
-$customerQuery->execute($customerParams);
-$customers = $customerQuery->fetchAll();
-$customerTotal = (int)$pdo->query('SELECT COUNT(*) FROM customers')->fetchColumn();
+$stats = ['customers'=>0,'unpaid'=>0,'due'=>0,'paid'=>0];
+$recent = [];
+if ($page === 'dashboard') {
+    $stats = [
+        'customers'=>(int)$pdo->query("SELECT COUNT(*) FROM customers WHERE status='active'")->fetchColumn(),
+        'unpaid'=>(int)$pdo->query("SELECT COUNT(*) FROM invoices WHERE status='unpaid'")->fetchColumn(),
+        'due'=>(int)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE status='unpaid'")->fetchColumn(),
+        'paid'=>(int)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE status='paid' AND DATE_FORMAT(paid_at,'%Y-%m')=DATE_FORMAT(CURDATE(),'%Y-%m')")->fetchColumn(),
+    ];
+    $recent = $pdo->query('SELECT i.*,c.name,c.code FROM invoices i JOIN customers c ON c.id=i.customer_id ORDER BY i.created_at DESC LIMIT 6')->fetchAll();
+}
+
+$customerSearch = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
+$customerStatusValue = $_GET['status'] ?? '';
+$customerStatus = is_string($customerStatusValue) && in_array($customerStatusValue,['active','inactive'],true) ? $customerStatusValue : '';
+$customers = [];
+$customerTotal = 0;
+$customerPage = max(1,(int)(is_scalar($_GET['customer_page'] ?? null) ? $_GET['customer_page'] : 1));
+$customerPageSize = 25;
+$customerPages = 1;
 $editCustomer = null;
-if ($page==='customers' && isset($_GET['edit'])) { $q=$pdo->prepare('SELECT * FROM customers WHERE id=?'); $q->execute([(int)$_GET['edit']]); $editCustomer=$q->fetch(); }
-$invoices = $pdo->query('SELECT i.*,c.code,c.name,c.phone FROM invoices i JOIN customers c ON c.id=i.customer_id ORDER BY i.period DESC,i.due_date DESC')->fetchAll();
-$reportPeriod = $_GET['period'] ?? date('Y-m');
-if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $reportPeriod)) $reportPeriod = date('Y-m');
-$reportQuery = $pdo->prepare("SELECT i.*,c.code,c.name,c.phone FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.period=? ORDER BY i.due_date,c.name");
-$reportQuery->execute([$reportPeriod]);
-$reportInvoices = $reportQuery->fetchAll();
-$reportSummaryQuery = $pdo->prepare("SELECT COUNT(*) AS total,COALESCE(SUM(amount),0) AS billed,COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected,COALESCE(SUM(CASE WHEN status='unpaid' THEN amount ELSE 0 END),0) AS outstanding,SUM(status='paid') AS paid_count,SUM(status='unpaid') AS unpaid_count FROM invoices WHERE period=?");
-$reportSummaryQuery->execute([$reportPeriod]);
-$reportSummary = $reportSummaryQuery->fetch();
-$customerReportQuery = $pdo->prepare("SELECT c.code,c.name,c.deposit_balance,COUNT(i.id) AS invoice_count,COALESCE(SUM(i.amount),0) AS billed,COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END),0) AS collected,COALESCE(SUM(CASE WHEN i.status='unpaid' THEN i.amount ELSE 0 END),0) AS outstanding FROM customers c LEFT JOIN invoices i ON i.customer_id=c.id AND i.period<=? GROUP BY c.id,c.code,c.name,c.deposit_balance ORDER BY c.name");
-$customerReportQuery->execute([$reportPeriod]);
-$customerReport = $customerReportQuery->fetchAll();
-$cumulativeSummary = ['customers'=>count($customerReport),'invoices'=>0,'billed'=>0,'collected'=>0,'outstanding'=>0,'balance'=>0];
-foreach ($customerReport as $customerTotal) {
-    $cumulativeSummary['invoices'] += (int)$customerTotal['invoice_count'];
-    $cumulativeSummary['billed'] += (int)$customerTotal['billed'];
-    $cumulativeSummary['collected'] += (int)$customerTotal['collected'];
-    $cumulativeSummary['outstanding'] += (int)$customerTotal['outstanding'];
-    $cumulativeSummary['balance'] += (int)$customerTotal['deposit_balance'];
+$depositHistory = [];
+$depositAdjustments = [];
+if ($page === 'customers') {
+    $customerWhere = ' WHERE 1=1';
+    $customerParams = [];
+    if ($customerSearch !== '') { $customerWhere .= ' AND (name LIKE ? OR code LIKE ? OR phone LIKE ?)'; $pattern = '%' . $customerSearch . '%'; array_push($customerParams,$pattern,$pattern,$pattern); }
+    if ($customerStatus !== '') { $customerWhere .= ' AND status=?'; $customerParams[] = $customerStatus; }
+    $countQuery = $pdo->prepare('SELECT COUNT(*) FROM customers' . $customerWhere);
+    $countQuery->execute($customerParams);
+    $customerTotal = (int)$countQuery->fetchColumn();
+    $customerPages = max(1,(int)ceil($customerTotal/$customerPageSize));
+    $customerPage = min($customerPage,$customerPages);
+    $customerQuery = $pdo->prepare('SELECT * FROM customers' . $customerWhere . ' ORDER BY created_at DESC LIMIT ' . $customerPageSize . ' OFFSET ' . (($customerPage-1)*$customerPageSize));
+    $customerQuery->execute($customerParams);
+    $customers = $customerQuery->fetchAll();
+    if (isset($_GET['edit']) && is_scalar($_GET['edit'])) { $q=$pdo->prepare('SELECT * FROM customers WHERE id=?'); $q->execute([(int)$_GET['edit']]); $editCustomer=$q->fetch(); }
+    $depositHistory = $pdo->query("SELECT w.*,c.name,c.code,COALESCE(a.adjustment_total,0) AS adjustment_total,CASE WHEN w.voided_at IS NULL THEN w.amount+COALESCE(a.adjustment_total,0) ELSE 0 END AS effective_amount FROM wallet_transactions w JOIN customers c ON c.id=w.customer_id LEFT JOIN (SELECT wallet_transaction_id,SUM(adjustment_amount) AS adjustment_total FROM deposit_adjustments GROUP BY wallet_transaction_id) a ON a.wallet_transaction_id=w.id WHERE w.type='deposit' ORDER BY w.created_at DESC,w.id DESC LIMIT 100")->fetchAll();
+    $depositAdjustments = $pdo->query('SELECT a.*,c.name,c.code,u.name AS admin_name FROM deposit_adjustments a JOIN customers c ON c.id=a.customer_id LEFT JOIN users u ON u.id=a.admin_user_id ORDER BY a.created_at DESC,a.id DESC LIMIT 100')->fetchAll();
 }
-$depositHistory = $pdo->query("SELECT w.*,c.name,c.code FROM wallet_transactions w JOIN customers c ON c.id=w.customer_id WHERE w.type='deposit' ORDER BY w.created_at DESC,w.id DESC LIMIT 100")->fetchAll();
-$cashFilter = ($_GET['filter'] ?? 'month') === 'range' ? 'range' : 'month';
-$cashMonth = $_GET['month'] ?? date('Y-m');
-if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $cashMonth)) $cashMonth = date('Y-m');
-if ($cashFilter === 'month') {
-    $cashStart = $cashMonth . '-01';
-    $cashEnd = (new DateTimeImmutable($cashStart))->modify('first day of next month')->format('Y-m-d');
-    $cashStartInput = $cashStart;
-    $cashEndInput = (new DateTimeImmutable($cashEnd))->modify('-1 day')->format('Y-m-d');
-} else {
-    $cashStartInput = $_GET['start'] ?? date('Y-m-01');
-    $cashEndInput = $_GET['end'] ?? date('Y-m-d');
-    $cashStartObject = DateTime::createFromFormat('!Y-m-d', $cashStartInput);
-    $cashEndObject = DateTime::createFromFormat('!Y-m-d', $cashEndInput);
-    if (!$cashStartObject || $cashStartObject->format('Y-m-d') !== $cashStartInput) $cashStartInput = date('Y-m-01');
-    if (!$cashEndObject || $cashEndObject->format('Y-m-d') !== $cashEndInput) $cashEndInput = date('Y-m-d');
-    if ($cashStartInput > $cashEndInput) [$cashStartInput, $cashEndInput] = [$cashEndInput, $cashStartInput];
-    $cashStart = $cashStartInput;
-    $cashEnd = (new DateTimeImmutable($cashEndInput))->modify('+1 day')->format('Y-m-d');
+
+$invoices = [];
+$invoiceTotal = 0;
+$invoicePage = max(1,(int)(is_scalar($_GET['invoice_page'] ?? null) ? $_GET['invoice_page'] : 1));
+$invoicePageSize = 50;
+$invoicePages = 1;
+if ($page === 'invoices') {
+    $invoiceTotal = (int)$pdo->query('SELECT COUNT(*) FROM invoices')->fetchColumn();
+    $invoicePages = max(1,(int)ceil($invoiceTotal/$invoicePageSize));
+    $invoicePage = min($invoicePage,$invoicePages);
+    $invoices = $pdo->query('SELECT i.*,c.code,c.name,c.phone FROM invoices i JOIN customers c ON c.id=i.customer_id ORDER BY i.period DESC,i.due_date DESC LIMIT ' . $invoicePageSize . ' OFFSET ' . (($invoicePage-1)*$invoicePageSize))->fetchAll();
 }
-$cashPeriodLabel = $cashFilter === 'month'
-    ? date('F Y', strtotime($cashMonth . '-01'))
-    : date('d M Y', strtotime($cashStartInput)) . ' – ' . date('d M Y', strtotime($cashEndInput));
-$cashQuery = $pdo->prepare("SELECT cash_entries.created_at,cash_entries.code,cash_entries.name,cash_entries.description,cash_entries.amount FROM (SELECT w.created_at,c.code,c.name,w.description,w.amount FROM wallet_transactions w JOIN customers c ON c.id=w.customer_id WHERE w.type='deposit' AND w.description NOT LIKE 'Pengembalian deposit%' AND w.created_at>=? AND w.created_at<? UNION ALL SELECT i.paid_at AS created_at,c.code,c.name,CONCAT('Pembayaran invoice ',i.invoice_no) AS description,i.amount FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status='paid' AND i.paid_at>=? AND i.paid_at<? AND NOT EXISTS (SELECT 1 FROM wallet_transactions w WHERE w.invoice_id=i.id AND w.type='invoice_payment')) cash_entries ORDER BY cash_entries.created_at DESC");
-$cashQuery->execute([$cashStart,$cashEnd,$cashStart,$cashEnd]);
-$cashEntries = $cashQuery->fetchAll();
-$cashTotal = array_sum(array_map(static fn(array $entry): int => (int)$entry['amount'], $cashEntries));
-$recent = $pdo->query('SELECT i.*,c.name,c.code FROM invoices i JOIN customers c ON c.id=i.customer_id ORDER BY i.created_at DESC LIMIT 6')->fetchAll();
-?><!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?= e(ucfirst($page)) ?> · NetTagih</title><link rel="stylesheet" href="assets/style.css"></head><body class="<?= $page==='reports'?'reports-page':'' ?>">
-<aside class="sidebar"><a class="logo" href="index.php"><span class="brand-mark">N</span><span>Net<span class="logo-light">Tagih</span><small>INTERNET BILLING</small></span></a><div class="nav-label">MENU UTAMA</div><nav><a class="<?= $page==='dashboard'?'active':'' ?>" href="index.php"><span>▦</span> Ringkasan</a><a class="<?= $page==='customers'?'active':'' ?>" href="index.php?page=customers"><span>♙</span> Pelanggan</a><a class="<?= $page==='invoices'?'active':'' ?>" href="index.php?page=invoices"><span>▤</span> Tagihan</a><a class="<?= $page==='reports'?'active':'' ?>" href="index.php?page=reports"><span>▧</span> Rekap tagihan</a><a class="<?= $page==='cash'?'active':'' ?>" href="index.php?page=cash"><span>↕</span> Riwayat kas</a></nav><div class="sidebar-bottom"><div class="profile"><div class="avatar"><?= e(strtoupper(substr($_SESSION['name']??'A',0,1))) ?></div><div><strong><?= e($_SESSION['name']??'Admin') ?></strong><small>Administrator</small></div><a class="logout" title="Keluar" href="index.php?page=logout">↗</a></div></div></aside>
-<main class="main"><header class="topbar"><div><span class="eyebrow">PANEL ADMINISTRATOR</span><h1><?= $page==='dashboard'?'Ringkasan':($page==='customers'?'Pelanggan':($page==='reports'?'Rekap tagihan':($page==='cash'?'Riwayat kas':'Tagihan'))) ?></h1></div><div class="today">◷ &nbsp;<?= e(date('d M Y')) ?></div></header><section class="content">
+
+$reportPeriod = is_string($_GET['period'] ?? null) ? $_GET['period'] : date('Y-m');
+if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$reportPeriod)) $reportPeriod = date('Y-m');
+$reportInvoices=[];
+$reportSummary=['total'=>0,'billed'=>0,'collected'=>0,'outstanding'=>0,'paid_count'=>0,'unpaid_count'=>0];
+$customerReport=[];
+$cumulativeSummary=['customers'=>0,'invoices'=>0,'billed'=>0,'collected'=>0,'outstanding'=>0,'balance'=>0];
+if ($page === 'reports') {
+    $reportQuery=$pdo->prepare("SELECT i.*,c.code,c.name,c.phone FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.period=? ORDER BY i.due_date,c.name");
+    $reportQuery->execute([$reportPeriod]);
+    $reportInvoices=$reportQuery->fetchAll();
+    $reportSummaryQuery=$pdo->prepare("SELECT COUNT(*) AS total,COALESCE(SUM(amount),0) AS billed,COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected,COALESCE(SUM(CASE WHEN status='unpaid' THEN amount ELSE 0 END),0) AS outstanding,COALESCE(SUM(status='paid'),0) AS paid_count,COALESCE(SUM(status='unpaid'),0) AS unpaid_count FROM invoices WHERE period=?");
+    $reportSummaryQuery->execute([$reportPeriod]);
+    $reportSummary=$reportSummaryQuery->fetch();
+    $reportCutoff=(new DateTimeImmutable($reportPeriod.'-01'))->modify('first day of next month')->format('Y-m-d');
+    $customerReportQuery=$pdo->prepare("SELECT c.code,c.name,(c.deposit_balance-COALESCE((SELECT SUM(CASE WHEN w.type='deposit' THEN w.amount ELSE -w.amount END) FROM wallet_transactions w WHERE w.customer_id=c.id AND w.created_at>=?),0)-COALESCE((SELECT SUM(a.adjustment_amount) FROM deposit_adjustments a WHERE a.customer_id=c.id AND a.created_at>=?),0)) AS deposit_balance,COUNT(i.id) AS invoice_count,COALESCE(SUM(i.amount),0) AS billed,COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END),0) AS collected,COALESCE(SUM(CASE WHEN i.status='unpaid' THEN i.amount ELSE 0 END),0) AS outstanding FROM customers c LEFT JOIN invoices i ON i.customer_id=c.id AND i.period<=? GROUP BY c.id,c.code,c.name,c.deposit_balance ORDER BY c.name");
+    $customerReportQuery->execute([$reportCutoff,$reportCutoff,$reportPeriod]);
+    $customerReport=$customerReportQuery->fetchAll();
+    $cumulativeSummary['customers']=count($customerReport);
+    foreach($customerReport as $customerTotal){
+        $cumulativeSummary['invoices']+=(int)$customerTotal['invoice_count'];
+        $cumulativeSummary['billed']+=(int)$customerTotal['billed'];
+        $cumulativeSummary['collected']+=(int)$customerTotal['collected'];
+        $cumulativeSummary['outstanding']+=(int)$customerTotal['outstanding'];
+        $cumulativeSummary['balance']+=(int)$customerTotal['deposit_balance'];
+    }
+}
+
+$cashEntries=[];
+$cashTotal=0;
+$cashEntryCount=0;
+$cashPage=max(1,(int)(is_scalar($_GET['cash_page'] ?? null) ? $_GET['cash_page'] : 1));
+$cashPageSize=50;
+$cashPages=1;
+if ($page === 'cash') {
+    $cashFilter=(is_string($_GET['filter'] ?? null) && $_GET['filter']==='range')?'range':'month';
+    $cashMonth=is_string($_GET['month'] ?? null)?$_GET['month']:date('Y-m');
+    if(!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$cashMonth))$cashMonth=date('Y-m');
+    if($cashFilter==='month'){
+        $cashStart=$cashMonth.'-01';
+        $cashEnd=(new DateTimeImmutable($cashStart))->modify('first day of next month')->format('Y-m-d');
+        $cashStartInput=$cashStart;
+        $cashEndInput=(new DateTimeImmutable($cashEnd))->modify('-1 day')->format('Y-m-d');
+    }else{
+        $cashStartInput=is_string($_GET['start'] ?? null)?$_GET['start']:date('Y-m-01');
+        $cashEndInput=is_string($_GET['end'] ?? null)?$_GET['end']:date('Y-m-d');
+        $cashStartObject=DateTime::createFromFormat('!Y-m-d',$cashStartInput);
+        $cashEndObject=DateTime::createFromFormat('!Y-m-d',$cashEndInput);
+        if(!$cashStartObject||$cashStartObject->format('Y-m-d')!==$cashStartInput)$cashStartInput=date('Y-m-01');
+        if(!$cashEndObject||$cashEndObject->format('Y-m-d')!==$cashEndInput)$cashEndInput=date('Y-m-d');
+        if($cashStartInput>$cashEndInput)[$cashStartInput,$cashEndInput]=[$cashEndInput,$cashStartInput];
+        $cashStart=$cashStartInput;
+        $cashEnd=(new DateTimeImmutable($cashEndInput))->modify('+1 day')->format('Y-m-d');
+    }
+    $cashPeriodLabel=$cashFilter==='month'?date('F Y',strtotime($cashMonth.'-01')):date('d M Y',strtotime($cashStartInput)).' – '.date('d M Y',strtotime($cashEndInput));
+    $cashEntriesSql="SELECT cash_entries.created_at,cash_entries.code,cash_entries.name,cash_entries.description,cash_entries.amount,cash_entries.status FROM (SELECT w.created_at,c.code,c.name,w.description,w.amount AS amount,'active' AS status FROM wallet_transactions w JOIN customers c ON c.id=w.customer_id WHERE w.type='deposit' AND w.voided_at IS NULL AND w.description NOT LIKE 'Pengembalian deposit%' AND w.created_at>=? AND w.created_at<? UNION ALL SELECT p.paid_at AS created_at,c.code,c.name,CONCAT('Pembayaran invoice ',i.invoice_no) AS description,p.amount,p.status FROM invoice_payment_events p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id WHERE p.paid_at>=? AND p.paid_at<?) cash_entries";
+    $cashParams=[$cashStart,$cashEnd,$cashStart,$cashEnd];
+    $cashSummaryQuery=$pdo->prepare("SELECT COUNT(*) AS total,COALESCE(SUM(CASE WHEN status='active' THEN amount ELSE 0 END),0) AS amount FROM (".$cashEntriesSql.") cash_entries");
+    $cashSummaryQuery->execute($cashParams);
+    $cashSummary=$cashSummaryQuery->fetch();
+    $cashEntryCount=(int)$cashSummary['total'];
+    $cashTotal=(int)$cashSummary['amount'];
+    $cashPages=max(1,(int)ceil($cashEntryCount/$cashPageSize));
+    $cashPage=min($cashPage,$cashPages);
+    $cashQuery=$pdo->prepare($cashEntriesSql.' ORDER BY cash_entries.created_at DESC LIMIT '.$cashPageSize.' OFFSET '.(($cashPage-1)*$cashPag…516 tokens truncated…expanded="true">☰ Menu</button><div class="today">◷ &nbsp;<?= e(date('d M Y')) ?></div></header><section class="content">
 <?php if($error): ?><div class="alert error"><?= e($error) ?></div><?php endif; ?>
-<?php if(isset($_GET['saved'])): ?><div class="alert success">Data pelanggan berhasil disimpan.</div><?php endif; ?><?php if(isset($_GET['deleted'])): ?><div class="alert success">Pelanggan berhasil dihapus.</div><?php endif; ?><?php if(isset($_GET['deposited'])): ?><div class="alert success">Deposit berhasil ditambahkan.</div><?php endif; ?><?php if(isset($_GET['generated'])): ?><div class="alert success"><?= (int)$_GET['generated'] ?> tagihan baru berhasil dibuat.</div><?php endif; ?><?php if(isset($_GET['paid'])): ?><div class="alert success">Pembayaran berhasil dicatat.</div><?php endif; ?><?php if(isset($_GET['cancelled'])): ?><div class="alert success">Pembayaran dibatalkan dan tagihan dikembalikan menjadi belum dibayar.</div><?php endif; ?>
+<?php if(isset($_GET['saved'])): ?><div class="alert success">Data pelanggan berhasil disimpan.</div><?php endif; ?><?php if(isset($_GET['deleted'])): ?><div class="alert success">Pelanggan berhasil dihapus.</div><?php endif; ?><?php if(isset($_GET['deposited'])): ?><div class="alert success">Deposit berhasil ditambahkan.</div><?php endif; ?><?php if(isset($_GET['deposit_updated'])): ?><div class="alert success">Nominal deposit berhasil dikoreksi dan saldo pelanggan sudah disesuaikan.</div><?php endif; ?><?php if(isset($_GET['deposit_deleted'])): ?><div class="alert success">Riwayat deposit dihapus dan saldo pelanggan sudah dikurangi.</div><?php endif; ?><?php if(isset($_GET['generated'])): ?><div class="alert success"><?= (int)$_GET['generated'] ?> tagihan baru berhasil dibuat.</div><?php endif; ?><?php if(isset($_GET['paid'])): ?><div class="alert success">Pembayaran berhasil dicatat.</div><?php endif; ?><?php if(isset($_GET['cancelled'])): ?><div class="alert success">Pembayaran dibatalkan dan tagihan dikembalikan menjadi belum dibayar.</div><?php endif; ?>
 <?php if($page==='dashboard'): ?>
 <div class="welcome"><div><p class="eyebrow">DASHBOARD</p><h2>Halo, <?= e($_SESSION['name']??'Admin') ?> 👋</h2><p>Berikut ringkasan operasional layanan internet Anda.</p></div><a class="btn white" href="index.php?page=invoices">Lihat tagihan <span>→</span></a></div>
 <div class="stats"><article class="stat"><div class="stat-icon blue">♙</div><span>Pelanggan aktif</span><strong><?= $stats['customers'] ?></strong><small>pelanggan terdaftar aktif</small></article><article class="stat"><div class="stat-icon orange">▤</div><span>Tagihan belum dibayar</span><strong><?= $stats['unpaid'] ?></strong><small>invoice menunggu pembayaran</small></article><article class="stat"><div class="stat-icon red">◉</div><span>Total piutang</span><strong class="stat-money"><?= rupiah($stats['due']) ?></strong><small>dari tagihan belum lunas</small></article><article class="stat"><div class="stat-icon green">✓</div><span>Penerimaan bulan ini</span><strong class="stat-money"><?= rupiah($stats['paid']) ?></strong><small>pembayaran berhasil diterima</small></article></div>
 <section class="panel"><div class="panel-head"><div><h2>Tagihan terbaru</h2><p>Aktivitas tagihan yang baru dibuat</p></div><a class="text-link" href="index.php?page=invoices">Semua tagihan →</a></div><?php if(!$recent): ?><div class="empty"><div>▤</div><strong>Belum ada tagihan</strong><p>Buat tagihan bulanan dari menu Tagihan.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>NO. INVOICE</th><th>PELANGGAN</th><th>PERIODE</th><th>JATUH TEMPO</th><th>JUMLAH</th><th>STATUS</th></tr></thead><tbody><?php foreach($recent as $i): ?><tr><td class="mono"><?= e($i['invoice_no']) ?></td><td><strong><?= e($i['name']) ?></strong><small class="subcell"><?= e($i['code']) ?></small></td><td><?= e(date('M Y',strtotime($i['period'].'-01'))) ?></td><td><?= e(date('d M Y',strtotime($i['due_date']))) ?></td><td class="amount"><?= rupiah($i['amount']) ?></td><td><span class="badge <?= $i['status'] ?>"><?= $i['status']==='paid'?'Lunas':'Belum dibayar' ?></span></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
 <?php elseif($page==='customers'): ?>
 <div class="split"><section class="panel form-panel"><div class="panel-head"><div><h2><?= $editCustomer?'Edit pelanggan':'Tambah pelanggan' ?></h2><p>Informasi layanan dan kontak pelanggan</p></div></div><form method="post" class="form-grid"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="save"><input type="hidden" name="id" value="<?= (int)($editCustomer['id']??0) ?>"><label>Kode pelanggan<input name="code" placeholder="PLG-001" value="<?= e($editCustomer['code']??'') ?>" required></label><label>Nama pelanggan<input name="name" value="<?= e($editCustomer['name']??'') ?>" required></label><label>Nomor telepon<input name="phone" value="<?= e($editCustomer['phone']??'') ?>" required></label><label>Paket internet<input name="package_name" placeholder="Home 30 Mbps" value="<?= e($editCustomer['package_name']??'') ?>" required></label><label>Biaya per bulan (Rp)<input name="monthly_fee" type="number" min="0" value="<?= e((string)($editCustomer['monthly_fee']??0)) ?>" required></label><label>Tanggal jatuh tempo<input name="due_day" type="number" min="1" max="28" value="<?= e((string)($editCustomer['due_day']??10)) ?>" required></label><label class="wide">Alamat<textarea name="address" rows="3" required><?= e($editCustomer['address']??'') ?></textarea></label><label>Status<select name="status"><option value="active" <?= ($editCustomer['status']??'active')==='active'?'selected':'' ?>>Aktif</option><option value="inactive" <?= ($editCustomer['status']??'')==='inactive'?'selected':'' ?>>Nonaktif</option></select></label><label>Kata sandi portal pelanggan<input name="portal_password" type="password" minlength="8" autocomplete="new-password" placeholder="<?= $editCustomer?'Kosongkan agar tetap sama':'Minimal 8 karakter' ?>"></label><p class="wide muted">Username portal adalah kode pelanggan. Isi kata sandi untuk mengaktifkan atau mengganti akses login.</p><div class="wide form-actions"><button class="btn primary">Simpan pelanggan</button><?php if($editCustomer): ?><a class="btn soft" href="index.php?page=customers">Batal</a><?php endif; ?></div></form></section>
-<section class="panel customer-list"><div class="panel-head"><div><h2>Daftar pelanggan</h2><p>Menampilkan <?= count($customers) ?> dari <?= $customerTotal ?> pelanggan</p></div></div><form method="get" class="customer-filter"><input type="hidden" name="page" value="customers"><input name="q" value="<?= e($customerSearch) ?>" placeholder="Cari nama, kode, atau telepon"><select name="status"><option value="">Semua status</option><option value="active" <?= $customerStatus==='active'?'selected':'' ?>>Aktif</option><option value="inactive" <?= $customerStatus==='inactive'?'selected':'' ?>>Nonaktif</option></select><button class="btn soft">Cari</button><?php if($customerSearch!=='' || $customerStatus!==''): ?><a class="action-link" href="index.php?page=customers">Reset</a><?php endif; ?></form><?php if(!$customers): ?><div class="empty"><div>♙</div><strong>Belum ada pelanggan</strong><p>Tambahkan pelanggan pertama Anda.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>PELANGGAN</th><th>PAKET</th><th>BIAYA / BLN</th><th>DEPOSIT</th><th>STATUS</th><th>AKSI</th></tr></thead><tbody><?php foreach($customers as $c): ?><tr><td><strong><?= e($c['name']) ?></strong><small class="subcell"><?= e($c['code']) ?> · <?= e($c['phone']) ?></small></td><td><?= e($c['package_name']) ?></td><td class="amount"><?= rupiah($c['monthly_fee']) ?></td><td><strong><?= rupiah($c['deposit_balance']) ?></strong><form method="post" class="deposit-form"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="deposit"><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><input name="amount" type="number" min="1" max="2000000000" placeholder="Nominal Rp" required><button class="action-link button-link">＋ Deposit</button></form></td><td><span class="badge <?= $c['status']==='active'?'paid':'inactive' ?>"><?= $c['status']==='active'?'Aktif':'Nonaktif' ?></span></td><td><a class="action-link" href="index.php?page=customers&edit=<?= (int)$c['id'] ?>">Edit</a><form method="post" class="inline-form confirm-action-form" data-confirm-title="Hapus pelanggan?" data-confirm-text="Tindakan ini tidak dapat dibatalkan."><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><button class="action-link button-link danger-link">Hapus</button></form></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section></div>
-<section class="panel"><div class="panel-head"><div><h2>Riwayat deposit</h2><p>Penambahan dan pengembalian deposit terbaru, maksimal 100 transaksi</p></div></div><?php if(!$depositHistory): ?><div class="empty"><strong>Belum ada riwayat deposit</strong><p>Transaksi deposit akan muncul di sini.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>TANGGAL & WAKTU</th><th>PELANGGAN</th><th>KETERANGAN</th><th>NOMINAL</th></tr></thead><tbody><?php foreach($depositHistory as $d): ?><tr><td><?= e(date('d M Y H:i',strtotime($d['created_at']))) ?></td><td><strong><?= e($d['name']) ?></strong><small class="subcell"><?= e($d['code']) ?></small></td><td><?= e($d['description']) ?></td><td class="amount"><?= rupiah($d['amount']) ?></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
+<section class="panel customer-list"><div class="panel-head"><div><h2>Daftar pelanggan</h2><p>Menampilkan <?= count($customers) ?> dari <?= $customerTotal ?> pelanggan</p></div></div><form method="get" class="customer-filter"><input type="hidden" name="page" value="customers"><input name="q" value="<?= e($customerSearch) ?>" placeholder="Cari nama, kode, atau telepon"><select name="status"><option value="">Semua status</option><option value="active" <?= $customerStatus==='active'?'selected':'' ?>>Aktif</option><option value="inactive" <?= $customerStatus==='inactive'?'selected':'' ?>>Nonaktif</option></select><button class="btn soft">Cari</button><?php if($customerSearch!=='' || $customerStatus!==''): ?><a class="action-link" href="index.php?page=customers">Reset</a><?php endif; ?></form><?php if(!$customers): ?><div class="empty"><div>♙</div><strong>Belum ada pelanggan</strong><p>Tambahkan pelanggan pertama Anda.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>PELANGGAN</th><th>PAKET</th><th>BIAYA / BLN</th><th>DEPOSIT</th><th>STATUS</th><th>AKSI</th></tr></thead><tbody><?php foreach($customers as $c): ?><tr><td><strong><?= e($c['name']) ?></strong><small class="subcell"><?= e($c['code']) ?> · <?= e($c['phone']) ?></small></td><td><?= e($c['package_name']) ?></td><td class="amount"><?= rupiah($c['monthly_fee']) ?></td><td><strong><?= rupiah($c['deposit_balance']) ?></strong><form method="post" class="deposit-form"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="deposit"><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><input name="amount" type="number" min="1" max="2000000000" placeholder="Nominal Rp" required><button class="action-link button-link">＋ Deposit</button></form></td><td><span class="badge <?= $c['status']==='active'?'paid':'inactive' ?>"><?= $c['status']==='active'?'Aktif':'Nonaktif' ?></span></td><td><a class="action-link" href="index.php?page=customers&edit=<?= (int)$c['id'] ?>">Edit</a><form method="post" class="inline-form confirm-action-form" data-confirm-title="Hapus pelanggan?" data-confirm-text="Tindakan ini tidak dapat dibatalkan."><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><button class="action-link button-link danger-link">Hapus</button></form></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?><div class="pagination"><a href="index.php?page=customers&customer_page=<?= max(1,$customerPage-1) ?>&q=<?= urlencode($customerSearch) ?>&status=<?= urlencode($customerStatus) ?>">‹ Sebelumnya</a><span>Hal <?= $customerPage ?> dari <?= $customerPages ?></span><a href="index.php?page=customers&customer_page=<?= min($customerPages,$customerPage+1) ?>&q=<?= urlencode($customerSearch) ?>&status=<?= urlencode($customerStatus) ?>">Berikutnya ›</a></div></section></div>
+<section class="panel"><div class="panel-head"><div><h2>Riwayat deposit</h2><p>Penambahan dan pengembalian deposit terbaru, maksimal 100 transaksi</p></div></div><?php if(!$depositHistory): ?><div class="empty"><strong>Belum ada riwayat deposit</strong><p>Transaksi deposit akan muncul di sini.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>TANGGAL & WAKTU</th><th>PELANGGAN</th><th>KETERANGAN</th><th>NOMINAL</th><th>AKSI</th></tr></thead><tbody><?php foreach($depositHistory as $d): ?><tr><td><?= e(date('d M Y H:i',strtotime($d['created_at']))) ?></td><td><strong><?= e($d['name']) ?></strong><small class="subcell"><?= e($d['code']) ?></small></td><td><?= e($d['description']) ?></td><td class="amount"><?= rupiah((int)$d['effective_amount']) ?></td><td><?php if($d['description']==='Penambahan deposit oleh administrator' && !$d['voided_at']): ?><form method="post" class="deposit-correction-form"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="edit_deposit"><input type="hidden" name="id" value="<?= (int)$d['id'] ?>"><input name="amount" type="number" min="1" max="2000000000" value="<?= (int)$d['effective_amount'] ?>" required aria-label="Nominal deposit baru"><button class="action-link button-link">Simpan</button></form><form method="post" class="confirm-action-form deposit-delete-form" data-confirm-title="Hapus setoran deposit?" data-confirm-text="Nominal setoran akan dikurangi dari saldo pelanggan. Catatan lama tetap tersimpan di audit koreksi."><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="delete_deposit"><input type="hidden" name="id" value="<?= (int)$d['id'] ?>"><button class="action-link button-link danger-link">Hapus</button></form><?php elseif($d['description']==='Penambahan deposit oleh administrator' && $d['voided_at']): ?><span class="badge inactive">Dihapus</span><?php else: ?>—<?php endif; ?></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
+<section class="panel"><div class="panel-head"><div><h2>Riwayat koreksi deposit</h2><p>Audit 100 koreksi atau penghapusan terakhir</p></div></div><?php if(!$depositAdjustments): ?><div class="empty"><strong>Belum ada koreksi deposit</strong><p>Setiap perubahan nominal akan dicatat di sini.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>TANGGAL</th><th>PELANGGAN</th><th>AKSI</th><th>NOMINAL LAMA</th><th>NOMINAL BARU</th><th>ADMIN</th><th>KETERANGAN</th></tr></thead><tbody><?php foreach($depositAdjustments as $a): ?><tr><td><?= e(date('d M Y H:i',strtotime($a['created_at']))) ?></td><td><strong><?= e($a['name']) ?></strong><small class="subcell"><?= e($a['code']) ?></small></td><td><?= $a['action']==='edit'?'Koreksi':'Dihapus' ?></td><td><?= rupiah((int)$a['old_amount']) ?></td><td><?= rupiah((int)$a['new_amount']) ?></td><td><?= e($a['admin_name']??'—') ?></td><td><?= e($a['reason']) ?></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
 <?php elseif($page==='invoices'): ?>
 <section class="panel invoice-tools"><div><h2>Tagihan bulanan</h2><p>Generate manual untuk semua pelanggan aktif jika cron belum berjalan. Invoice duplikat dilewati.</p></div><form method="post" class="generate-form"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="generate"><label>Periode<input type="month" name="period" value="<?= e($_GET['period']??date('Y-m')) ?>" required></label><button class="btn primary">＋ Generate manual</button></form></section>
-<section class="panel"><div class="panel-head"><div><h2>Semua tagihan</h2><p><?= count($invoices) ?> invoice tercatat</p></div></div><?php if(!$invoices): ?><div class="empty"><div>▤</div><strong>Belum ada tagihan</strong><p>Pilih periode lalu klik “Buat tagihan”.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>NO. INVOICE</th><th>PELANGGAN</th><th>PERIODE</th><th>JATUH TEMPO</th><th>JUMLAH</th><th>STATUS</th><th>AKSI</th></tr></thead><tbody><?php foreach($invoices as $i): ?><tr><td class="mono"><?= e($i['invoice_no']) ?></td><td><strong><?= e($i['name']) ?></strong><small class="subcell"><?= e($i['code']) ?> · <?= e($i['phone']) ?></small></td><td><?= e(date('M Y',strtotime($i['period'].'-01'))) ?></td><td><?= e(date('d M Y',strtotime($i['due_date']))) ?></td><td class="amount"><?= rupiah($i['amount']) ?></td><td><span class="badge <?= $i['status'] ?>"><?= $i['status']==='paid'?'Lunas':'Belum dibayar' ?></span></td><td><a class="action-link" href="invoice.php?id=<?= (int)$i['id'] ?>">Bukti invoice</a><br><?php if($i['status']==='unpaid'): ?><form method="post" class="payment-form"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="pay"><input type="hidden" name="id" value="<?= (int)$i['id'] ?>"><input type="hidden" name="paid_date" value="<?= e(date('Y-m-d')) ?>"><button type="submit" class="action-link button-link">Catat bayar</button></form><?php else: ?><form method="post" class="confirm-action-form" data-confirm-title="Batalkan pembayaran?" data-confirm-text="Status invoice akan dikembalikan menjadi belum dibayar."><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="cancel_payment"><input type="hidden" name="id" value="<?= (int)$i['id'] ?>"><button class="action-link button-link">Batal bayar</button></form><?php endif; ?></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
+<section class="panel"><div class="panel-head"><div><h2>Semua tagihan</h2><p><?= $invoiceTotal ?> invoice tercatat</p></div></div><?php if(!$invoices): ?><div class="empty"><div>▤</div><strong>Belum ada tagihan</strong><p>Pilih periode lalu klik “Buat tagihan”.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>NO. INVOICE</th><th>PELANGGAN</th><th>PERIODE</th><th>JATUH TEMPO</th><th>JUMLAH</th><th>STATUS</th><th>AKSI</th></tr></thead><tbody><?php foreach($invoices as $i): ?><tr><td class="mono"><?= e($i['invoice_no']) ?></td><td><strong><?= e($i['name']) ?></strong><small class="subcell"><?= e($i['code']) ?> · <?= e($i['phone']) ?></small></td><td><?= e(date('M Y',strtotime($i['period'].'-01'))) ?></td><td><?= e(date('d M Y',strtotime($i['due_date']))) ?></td><td class="amount"><?= rupiah($i['amount']) ?></td><td><span class="badge <?= $i['status'] ?>"><?= $i['status']==='paid'?'Lunas':'Belum dibayar' ?></span></td><td><a class="action-link" href="invoice.php?id=<?= (int)$i['id'] ?>">Bukti invoice</a><br><?php if($i['status']==='unpaid'): ?><form method="post" class="payment-form"><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="pay"><input type="hidden" name="id" value="<?= (int)$i['id'] ?>"><input type="hidden" name="paid_date" value="<?= e(date('Y-m-d')) ?>"><button type="submit" class="action-link button-link">Catat bayar</button></form><?php else: ?><form method="post" class="confirm-action-form" data-confirm-title="Batalkan pembayaran?" data-confirm-text="Status invoice akan dikembalikan menjadi belum dibayar."><input type="hidden" name="csrf" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="cancel_payment"><input type="hidden" name="id" value="<?= (int)$i['id'] ?>"><button class="action-link button-link">Batal bayar</button></form><?php endif; ?></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?><div class="pagination"><a href="index.php?page=invoices&invoice_page=<?= max(1,$invoicePage-1) ?>">‹ Sebelumnya</a><span>Hal <?= $invoicePage ?> dari <?= $invoicePages ?></span><a href="index.php?page=invoices&invoice_page=<?= min($invoicePages,$invoicePage+1) ?>">Berikutnya ›</a></div></section>
 <?php elseif($page==='reports'): ?>
 <section class="panel invoice-tools"><div><h2>Rekap tagihan bulanan</h2><p>Ringkasan invoice berdasarkan periode tagihan.</p></div><form method="get" class="generate-form"><input type="hidden" name="page" value="reports"><label>Periode<input type="month" name="period" value="<?= e($reportPeriod) ?>" required></label><button class="btn primary">Tampilkan rekap</button></form></section>
 <div class="stats"><article class="stat"><span>Total invoice</span><strong><?= (int)$reportSummary['total'] ?></strong><small><?= e(date('F Y',strtotime($reportPeriod.'-01'))) ?></small></article><article class="stat"><span>Total tagihan</span><strong class="stat-money"><?= rupiah((int)$reportSummary['billed']) ?></strong><small><?= (int)$reportSummary['paid_count'] ?> lunas · <?= (int)$reportSummary['unpaid_count'] ?> belum dibayar</small></article><article class="stat"><span>Sudah dibayar</span><strong class="stat-money"><?= rupiah((int)$reportSummary['collected']) ?></strong><small>total invoice lunas</small></article><article class="stat"><span>Sisa tagihan</span><strong class="stat-money"><?= rupiah((int)$reportSummary['outstanding']) ?></strong><small>total invoice belum lunas</small></article></div>
@@ -198,8 +307,8 @@ $recent = $pdo->query('SELECT i.*,c.name,c.code FROM invoices i JOIN customers c
 <script>function printReport(type){document.body.dataset.printReport=type;window.print()}window.addEventListener('afterprint',()=>{delete document.body.dataset.printReport})</script>
 <?php elseif($page==='cash'): ?>
 <section class="panel invoice-tools"><div><h2>Riwayat kas harian</h2><p>Kas masuk dari penambahan deposit dan pembayaran invoice langsung.</p></div><form method="get" class="generate-form cash-filter-form"><input type="hidden" name="page" value="cash"><label>Jenis filter<select name="filter" id="cash-filter-type" onchange="toggleCashFilter()"><option value="month" <?= $cashFilter==='month'?'selected':'' ?>>Bulanan</option><option value="range" <?= $cashFilter==='range'?'selected':'' ?>>Rentang tanggal</option></select></label><label class="cash-month-field" <?= $cashFilter==='range'?'hidden':'' ?>>Bulan<input type="month" name="month" value="<?= e($cashMonth) ?>"></label><label class="cash-range-field" <?= $cashFilter!=='range'?'hidden':'' ?>>Dari<input type="date" name="start" value="<?= e($cashStartInput) ?>"></label><label class="cash-range-field" <?= $cashFilter!=='range'?'hidden':'' ?>>Sampai<input type="date" name="end" value="<?= e($cashEndInput) ?>"></label><button class="btn primary">Tampilkan</button></form></section>
-<div class="stats"><article class="stat"><span>Total kas masuk</span><strong class="stat-money"><?= rupiah($cashTotal) ?></strong><small><?= e($cashPeriodLabel) ?></small></article><article class="stat"><span>Jumlah transaksi</span><strong><?= count($cashEntries) ?></strong><small>transaksi kas masuk</small></article></div>
-<section class="panel"><div class="panel-head"><div><h2>Transaksi kas masuk</h2><p><?= count($cashEntries) ?> transaksi pada <?= e($cashPeriodLabel) ?></p></div></div><?php if(!$cashEntries): ?><div class="empty"><strong>Belum ada transaksi kas</strong><p>Pilih bulan atau rentang tanggal lain untuk melihat riwayat kas.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>TANGGAL & WAKTU</th><th>PELANGGAN</th><th>KETERANGAN</th><th>KAS MASUK</th></tr></thead><tbody><?php foreach($cashEntries as $entry): ?><tr><td><?= e(date('d M Y H:i',strtotime($entry['created_at']))) ?></td><td><strong><?= e($entry['name']) ?></strong><small class="subcell"><?= e($entry['code']) ?></small></td><td><?= e($entry['description']) ?></td><td class="amount"><?= rupiah((int)$entry['amount']) ?></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
+<div class="stats"><article class="stat"><span>Total kas masuk</span><strong class="stat-money"><?= rupiah($cashTotal) ?></strong><small><?= e($cashPeriodLabel) ?></small></article><article class="stat"><span>Jumlah transaksi</span><strong><?= $cashEntryCount ?></strong><small>transaksi kas masuk</small></article></div>
+<section class="panel"><div class="panel-head"><div><h2>Transaksi kas masuk</h2><p><?= $cashEntryCount ?> transaksi pada <?= e($cashPeriodLabel) ?></p></div></div><?php if(!$cashEntries): ?><div class="empty"><strong>Belum ada transaksi kas</strong><p>Pilih bulan atau rentang tanggal lain untuk melihat riwayat kas.</p></div><?php else: ?><div class="table-wrap"><table><thead><tr><th>TANGGAL & WAKTU</th><th>PELANGGAN</th><th>KETERANGAN</th><th>KAS MASUK</th><th>STATUS</th></tr></thead><tbody><?php foreach($cashEntries as $entry): ?><tr><td><?= e(date('d M Y H:i',strtotime($entry['created_at']))) ?></td><td><strong><?= e($entry['name']) ?></strong><small class="subcell"><?= e($entry['code']) ?></small></td><td><?= e($entry['description']) ?></td><td class="amount"><?= rupiah((int)$entry['amount']) ?></td><td><span class="badge <?= $entry['status']==='active'?'paid':'inactive' ?>"><?= $entry['status']==='active'?'Aktif':'Dibatalkan' ?></span></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?><div class="pagination"><a href="index.php?page=cash&filter=<?= urlencode($cashFilter) ?>&month=<?= urlencode($cashMonth) ?>&start=<?= urlencode($cashStartInput) ?>&end=<?= urlencode($cashEndInput) ?>&cash_page=<?= max(1,$cashPage-1) ?>">‹ Sebelumnya</a><span>Hal <?= $cashPage ?> dari <?= $cashPages ?></span><a href="index.php?page=cash&filter=<?= urlencode($cashFilter) ?>&month=<?= urlencode($cashMonth) ?>&start=<?= urlencode($cashStartInput) ?>&end=<?= urlencode($cashEndInput) ?>&cash_page=<?= min($cashPages,$cashPage+1) ?>">Berikutnya ›</a></div></section>
 <script>function toggleCashFilter(){const range=document.getElementById('cash-filter-type').value==='range';document.querySelectorAll('.cash-month-field').forEach(el=>el.hidden=range);document.querySelectorAll('.cash-range-field').forEach(el=>el.hidden=!range)}</script>
-<?php else: ?><div class="empty"><strong>Halaman tidak ditemukan</strong></div><?php endif; ?></section></main>
+<?php else: ?><div class="empty"><strong>Halaman tidak ditemukan</strong></div><?php endif; ?></section><footer class="app-footer"><span>&copy; <?= date("Y") ?> NetTagih</span><span>Versi <?= e(APP_VERSION) ?></span></footer></main>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script><script>document.querySelectorAll('.confirm-action-form').forEach(form=>form.addEventListener('submit',async event=>{event.preventDefault();if(!window.Swal){form.submit();return}const result=await Swal.fire({icon:'warning',title:form.dataset.confirmTitle,text:form.dataset.confirmText,showCancelButton:true,confirmButtonText:'Ya, lanjutkan',cancelButtonText:'Batal',confirmButtonColor:'#dc3545'});if(result.isConfirmed)form.submit()}));document.querySelectorAll('.payment-form').forEach(form=>form.addEventListener('submit',async event=>{event.preventDefault();if(!window.Swal){form.submit();return}const dateInput=form.querySelector('[name="paid_date"]');const result=await Swal.fire({title:'Catat pembayaran?',text:'Pilih tanggal pembayaran invoice.',input:'date',inputValue:dateInput.value,showCancelButton:true,confirmButtonText:'Catat pembayaran',cancelButtonText:'Batal',inputValidator:value=>value?undefined:'Tanggal pembayaran wajib diisi.'});if(result.isConfirmed){dateInput.value=result.value;form.submit()}}))</script></body></html>

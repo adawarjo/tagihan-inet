@@ -35,9 +35,9 @@ Gunakan HTTPS saat dipasang di server publik. Untuk pemakaian multi-admin atau p
 
 ## Deposit dan tagihan otomatis
 
-Jika database sudah berisi tabel lama, jalankan `migration_deposit.sql` dan `migration_customer_login.sql` satu kali. Instalasi baru cukup mengimpor `schema.sql`.
+Jika database sudah berisi tabel lama, jalankan `migration_deposit.sql`, `migration_customer_login.sql`, lalu `migration_audit_ledger.sql` satu kali. Instalasi baru cukup mengimpor `schema.sql`. Migrasi audit menambahkan catatan pembayaran dan koreksi deposit; jangan dijalankan berulang.
 
-Deposit ditambahkan dari kolom Deposit pada menu Pelanggan. Setiap penambahan dan pemakaian saldo tersimpan di `wallet_transactions`. Saat invoice dibuat, saldo pelanggan dipotong dan invoice ditandai lunas jika saldonya cukup.
+Deposit ditambahkan dari kolom Deposit pada menu Pelanggan. Setiap penambahan dan pemakaian saldo tersimpan di `wallet_transactions`. Koreksi dan penghapusan deposit menyimpan transaksi asal beserta jejak perubahan pada `deposit_adjustments`. Riwayat pembayaran tunai yang dibatalkan tetap terlihat sebagai transaksi berstatus dibatalkan. Saat invoice dibuat, saldo pelanggan dipotong dan invoice ditandai lunas jika saldonya cukup.
 
 Administrator mengaktifkan portal dari form tambah/edit pelanggan dengan mengisi kata sandi minimal 8 karakter. Pelanggan masuk melalui `customer-login.php` memakai kode pelanggan sebagai username. Kata sandi bisa diganti dari form edit pelanggan; kosongkan kolomnya untuk mempertahankan kata sandi saat ini.
 

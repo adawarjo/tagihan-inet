@@ -1,0 +1,19 @@
+.app-footer{display:flex;justify-content:space-between;gap:12px;margin-top:28px;padding-top:12px;border-top:1px solid #e8edf3;color:#8190a2;font-size:10px}
+@media(max-width:700px){
+  .toolbar{width:auto;margin:12px 10px;gap:8px;align-items:stretch}
+  .toolbar a,.toolbar button{flex:1;padding:10px 8px;text-align:center;font-size:12px}
+  .sheet{width:auto;margin:0 10px 20px;padding:22px 16px;box-shadow:0 3px 16px #1d2a3a12}
+  .header{flex-direction:column;gap:16px}
+  .header h1{font-size:23px}
+  .number{text-align:left}
+  .info{grid-template-columns:1fr;gap:16px}
+  .section{margin-top:22px}
+  .details{display:block;max-width:100%;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch}
+  .details th,.details td{padding:10px 7px;font-size:10px}
+  .total{gap:18px;font-size:16px}
+  .note{margin-top:22px}
+}
+@media(max-width:380px){
+  .toolbar{flex-direction:column}
+  .sheet{padding:18px 12px}
+}

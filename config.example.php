@@ -1,9 +1,11 @@
 <?php
 declare(strict_types=1);
 
+session_name('NETTAGIH_APP_SESSION');
 session_start();
 
 const APP_NAME = 'NetTagih';
+const APP_VERSION = '1.0.0';
 const DB_HOST = '127.0.0.1';
 const DB_NAME = 'tagihan_internet';
 const DB_USER = 'root';

@@ -1,0 +1,21 @@
+{
+  "id": "./",
+  "name": "NetTagih — Internet Billing",
+  "short_name": "NetTagih",
+  "description": "Kelola pelanggan, tagihan, pembayaran, dan riwayat kas NetTagih.",
+  "lang": "id-ID",
+  "start_url": "./index.php",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f8fb",
+  "theme_color": "#2667e8",
+  "icons": [
+    {
+      "src": "assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

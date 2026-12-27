@@ -45,8 +45,42 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
   type ENUM('deposit','invoice_payment') NOT NULL,
   amount BIGINT UNSIGNED NOT NULL,
   description VARCHAR(180) NOT NULL,
+  voided_at DATETIME NULL,
+  voided_by INT UNSIGNED NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_wallet_customer_created (customer_id, created_at),
   CONSTRAINT fk_wallet_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
-  CONSTRAINT fk_wallet_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT
+  CONSTRAINT fk_wallet_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_wallet_voided_by FOREIGN KEY (voided_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS deposit_adjustments (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  wallet_transaction_id BIGINT UNSIGNED NOT NULL,
+  customer_id INT UNSIGNED NOT NULL,
+  adjustment_amount BIGINT NOT NULL,
+  old_amount BIGINT UNSIGNED NOT NULL,
+  new_amount BIGINT UNSIGNED NOT NULL,
+  action ENUM('edit','delete') NOT NULL,
+  reason VARCHAR(180) NOT NULL,
+  admin_user_id INT UNSIGNED NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_deposit_adjustment_customer_created (customer_id, created_at),
+  KEY idx_deposit_adjustment_transaction (wallet_transaction_id, created_at),
+  CONSTRAINT fk_deposit_adjustment_wallet FOREIGN KEY (wallet_transaction_id) REFERENCES wallet_transactions(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_deposit_adjustment_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_deposit_adjustment_user FOREIGN KEY (admin_user_id) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS invoice_payment_events (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  invoice_id INT UNSIGNED NOT NULL,
+  amount INT UNSIGNED NOT NULL,
+  paid_at DATETIME NOT NULL,
+  status ENUM('active','cancelled') NOT NULL DEFAULT 'active',
+  cancelled_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_invoice_payment_status_date (status, paid_at),
+  KEY idx_invoice_payment_invoice (invoice_id, id),
+  CONSTRAINT fk_invoice_payment_event_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT
 );
